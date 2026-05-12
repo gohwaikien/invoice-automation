@@ -1,0 +1,73 @@
+name: Invoice Automation
+
+on:
+  schedule:
+    - cron: "0 2 * * *"  # Daily at 10AM MYT (UTC+8 = 2AM UTC)
+  workflow_dispatch:      # Allow manual trigger
+
+jobs:
+  fetch-invoices:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Decode credentials
+        run: |
+          echo "${{ secrets.GOOGLE_CREDENTIALS }}" | base64 --decode > credentials.json
+          echo "${{ secrets.GOOGLE_TOKEN }}" | base64 --decode > token.pickle
+
+      - name: Run invoice automation
+        env:
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+        run: python fetch_invoices.py
+
+      - name: Re-upload refreshed token
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          NEW_TOKEN=$(base64 -w 0 token.pickle)
+          REPO="${{ github.repository }}"
+
+          # Get the public key for secret encryption
+          KEY_DATA=$(curl -s -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$REPO/actions/secrets/public-key")
+          KEY_ID=$(echo "$KEY_DATA" | python3 -c "import sys,json; print(json.load(sys.stdin)['key_id'])")
+          KEY=$(echo "$KEY_DATA" | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
+
+          # Encrypt and update the secret
+          python3 - <<EOF
+          import base64, json
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+          from nacl.public import PublicKey, SealedBox
+
+          public_key = PublicKey(base64.b64decode("$KEY"))
+          sealed_box = SealedBox(public_key)
+          encrypted = sealed_box.encrypt(base64.b64decode("$NEW_TOKEN"))
+          encrypted_value = base64.b64encode(encrypted).decode()
+
+          import urllib.request
+          payload = json.dumps({"encrypted_value": encrypted_value, "key_id": "$KEY_ID"}).encode()
+          req = urllib.request.Request(
+              "https://api.github.com/repos/$REPO/actions/secrets/GOOGLE_TOKEN",
+              data=payload,
+              headers={"Authorization": "Bearer $GH_TOKEN", "Content-Type": "application/json"},
+              method="PUT"
+          )
+          urllib.request.urlopen(req)
+          print("Token secret updated.")
+          EOF

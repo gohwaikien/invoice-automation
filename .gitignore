@@ -1,0 +1,7 @@
+.env
+credentials.json
+token.pickle
+downloads/
+processed_ids.json
+__pycache__/
+*.pyc
