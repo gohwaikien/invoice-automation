@@ -33,6 +33,14 @@ jobs:
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
         run: python fetch_invoices.py
 
+      - name: Notify on failure
+        if: failure()
+        run: |
+          curl -s https://ntfy.sh/notion-wk0720 \
+            -d "Invoice Automation workflow failed. Check GitHub Actions for details." \
+            -H "Title: Invoice Automation" \
+            -H "Priority: urgent"
+
       - name: Re-upload refreshed token
         if: always()
         env:
